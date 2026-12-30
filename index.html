@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>What GeCo3 counts</title>
+<meta name="description" content="Airplanes and storage tanks counted and outlined by GeCo3 in public domain aerial images. Saved results on a map.">
+<script type="module" src="https://js.arcgis.com/5.2/"></script>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14201c);--ink:light-dark(#14201c,#f3f5f1);--soft:light-dark(#5a6761,#a9b6af);--line:light-dark(#cfd6d2,#3a4a44);--sand:light-dark(#f3cf7c,#6b5220);--hot:#ff2e7e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next",Avenir,"Segoe UI",sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:100vh}
+main{background:#26332e;height:100vh;position:sticky;top:0}
+arcgis-map{display:block;height:100%}
+#status{color:#fff;position:absolute;inset:0;display:grid;place-items:center;padding:24px;margin:0;text-align:center;pointer-events:none}
+#status[hidden]{display:none}
+aside{padding:24px;display:flex;flex-direction:column;gap:24px}
+h1{font-size:24px;line-height:1.1;margin:0}
+fieldset{border:0;margin:0;padding:0}
+legend,label.head{font-weight:600;padding:0;margin-bottom:8px;display:block}
+.scenes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:6px;min-height:44px;padding:8px 12px;cursor:pointer;text-align:left}
+button[aria-pressed=true]{background:var(--sand);border-color:var(--ink)}
+.scenes button{padding:0;overflow:hidden;display:flex;flex-direction:column}
+.scenes img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover}
+.scenes span{display:block;padding:6px 8px;font-size:15px}
+#prompts{display:flex;flex-wrap:wrap;gap:8px}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+#count{font-size:88px;line-height:.9;font-weight:700;font-variant-numeric:tabular-nums;display:block}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--hot)}
+#strip{display:block;width:100%;height:40px;border-bottom:1px solid var(--line)}
+.checks label{display:flex;align-items:center;gap:10px;min-height:44px}
+.checks input{width:20px;height:20px;accent-color:var(--hot)}
+.note{color:var(--soft);font-size:14px;margin:0}
+@media(max-width:860px){body{display:block}main{height:60vh;position:relative}aside{padding:20px 16px}}
+</style>
+</head>
+<body class="calcite-mode-auto">
+<main>
+  <arcgis-map id="map" aria-label="Map of the detections">
+    <arcgis-zoom slot="top-left"></arcgis-zoom>
+    <arcgis-home slot="top-left" id="home"></arcgis-home>
+  </arcgis-map>
+  <p id="status" role="status">Loading the map…</p>
+</main>
+<aside>
+  <h1>What GeCo3 counts</h1>
+  <fieldset><legend>Image</legend><div class="scenes" id="scenes"></div></fieldset>
+  <fieldset><legend>Prompt</legend><div id="prompts"></div></fieldset>
+  <div aria-live="polite"><output id="count" for="threshold"></output><span id="summary"></span></div>
+  <div>
+    <label class="head" for="threshold">Minimum score: <span id="value"></span></label>
+    <svg id="strip" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <input id="threshold" type="range" min="0.2" max="0.9" step="0.01" value="0.3">
+    <p class="note">Each line above the slider is one detection. Drag the map to pan, scroll or pinch to zoom, and click a box for its score.</p>
+  </div>
+  <fieldset class="checks"><legend>Show</legend>
+    <label><input type="checkbox" id="boxes" checked> Boxes</label>
+    <label><input type="checkbox" id="masks" checked> Masks</label>
+    <label><input type="checkbox" id="scores"> Scores</label>
+  </fieldset>
+  <p class="note">These are saved results from the real model; nothing runs live here. To try your own image, use the <a href="https://huggingface.co/spaces/jerpelhan/GECO3">GeCo3 demo by its author</a>. <a href="https://github.com/mraad/geco3-demo">How this page was made</a>.</p>
+  <p class="note"><a href="https://github.com/jerpelhan/GECO3">GeCo3</a> is the work of Jer Pelhan, who kindly gave permission to use the weights for non-commercial research. It builds on GeCo2 and Meta’s SAM 3. This page is for non-commercial research only.</p>
+  <p class="note">Images: <a href="https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer">USGS The National Map, USDA NAIP</a>, public domain.</p>
+</aside>
+<script src="data.js"></script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const promptName = r => [r.text && `“${r.text}”`, r.exemplars.length && "example box"].filter(Boolean).join(" + ");
+const HOT = "#ff2e7e";
+
+if (!window.$arcgis) {
+  $("status").textContent = "The map could not load. It needs an internet connection to fetch the ArcGIS Maps SDK.";
+  throw new Error("The ArcGIS Maps SDK did not load");
+}
+const [Map, Extent, Polygon, Viewpoint, FeatureLayer, GraphicsLayer, MediaLayer, ImageElement, Georeference] =
+  await $arcgis.import(["Map", "geometry/Extent", "geometry/Polygon", "Viewpoint", "layers/FeatureLayer",
+    "layers/GraphicsLayer", "layers/MediaLayer", "layers/support/ImageElement",
+    "layers/support/ExtentAndRotationGeoreference"].map(m => `@arcgis/core/${m}.js`));
+
+const MASK_COLORS = ["#26bce1", "#fb7e21", "#a4fc3c", "#ff5cb4", "#fae628", "#9a78ff"];
+let run, boxes, outlines, masks = [];
+
+// Image pixels to Web Mercator.
+function toMap(scene, [x, y]) {
+  const [xmin, ymin, xmax, ymax] = scene.extent;
+  return [xmin + x / scene.width * (xmax - xmin), ymax - y / scene.height * (ymax - ymin)];
+}
+function toExtent(scene, [x1, y1, x2, y2]) {
+  const [[xmin, ymax], [xmax, ymin]] = [toMap(scene, [x1, y1]), toMap(scene, [x2, y2])];
+  return new Extent({xmin, ymin, xmax, ymax, spatialReference: {wkid: 102100}});
+}
+const picture = (scene, {box, src}, opacity = 1) =>
+  new ImageElement({image: src, opacity, georeference: new Georeference({extent: toExtent(scene, box)})});
+
+function polygonLayer(detections, geometry, options) {
+  return new FeatureLayer({
+    objectIdField: "id",
+    geometryType: "polygon",
+    spatialReference: {wkid: 102100},
+    fields: [{name: "id", type: "oid"}, {name: "score", type: "double"}],
+    source: detections.map((d, id) => ({geometry: geometry(d), attributes: {id: id + 1, score: d.score}})),
+    ...options,
+  });
+}
+
+function boxLayer(scene, detections) {
+  return polygonLayer(detections, d => Polygon.fromExtent(toExtent(scene, d.box)), {
+    popupTemplate: {title: "Score {score}", fieldInfos: [{fieldName: "score", format: {places: 2}}], content: []},
+    labelingInfo: [{
+      labelExpressionInfo: {expression: "Text($feature.score, '0.00')"},
+      labelPlacement: "always-horizontal",
+      symbol: {type: "text", color: "white", haloColor: "#14201c", haloSize: 1.5, font: {size: 10, weight: "bold"}},
+    }],
+  });
+}
+
+// Tiled scenes carry their masks as polygons, in repeating colours so that neighbours stand apart.
+function outlineLayer(scene, detections) {
+  return polygonLayer(detections.filter(d => d.rings?.length), d => new Polygon({
+    rings: d.rings.map(ring => ring.map(point => toMap(scene, point))), spatialReference: {wkid: 102100}}), {
+    popupEnabled: false,
+    opacity: 0.5,
+    renderer: {
+      type: "unique-value",
+      valueExpression: `$feature.id % ${MASK_COLORS.length}`,
+      uniqueValueInfos: MASK_COLORS.map((color, value) => ({value, symbol: {type: "simple-fill", color, outline: {color, width: 1}}})),
+    },
+  });
+}
+
+function button(parent, pressed, onclick, ...content) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.setAttribute("aria-pressed", pressed);
+  el.append(...content);
+  el.onclick = () => {
+    const i = [...parent.children].indexOf(el);
+    onclick();
+    parent.children[i].focus();  // the buttons were rebuilt
+  };
+  parent.append(el);
+}
+
+function select(next) {
+  const newScene = next.scene !== run?.scene;
+  run = next;
+  const scene = SCENES[run.scene];
+
+  $("scenes").replaceChildren();
+  for (const [key, {name, tiles}] of Object.entries(SCENES)) {
+    const label = document.createElement("span");
+    label.textContent = name;
+    button($("scenes"), key === run.scene, () => select(RUNS.find(r => r.scene === key)),
+      Object.assign(new Image(), {src: tiles[0].src, alt: ""}), label);
+  }
+  $("prompts").replaceChildren();
+  for (const r of RUNS.filter(r => r.scene === run.scene))
+    button($("prompts"), r === run, () => select(r), promptName(r));
+
+  masks = run.detections.filter(d => d.mask).map(d => ({score: d.score, element: picture(scene, d.mask, 0)}));
+  outlines = outlineLayer(scene, run.detections);
+  boxes = boxLayer(scene, run.detections);
+  const examples = new GraphicsLayer({graphics: run.exemplars.map(b => ({
+    geometry: Polygon.fromExtent(toExtent(scene, b)),
+    symbol: {type: "simple-fill", style: "none", outline: {color: "white", width: 2.5, style: "dash"}},
+  }))});
+  const layers = [
+    new MediaLayer({source: scene.tiles.map(tile => picture(scene, tile))}),
+    new MediaLayer({source: masks.map(m => m.element)}),
+    outlines,
+    boxes,
+    examples,
+  ];
+  if (newScene) {
+    const extent = toExtent(scene, [0, 0, scene.width, scene.height]).expand(1.05);
+    $("threshold").value = 0.3;
+    $("map").closePopup?.();
+    $("map").map = new Map({basemap: "satellite", layers});
+    $("map").extent = extent;
+    $("home").viewpoint = new Viewpoint({targetGeometry: extent});
+  } else {
+    // Same scene: keep the current pan and zoom.
+    $("map").map.layers.removeAll();
+    $("map").map.layers.addMany(layers);
+  }
+  draw();
+}
+
+function draw() {
+  const threshold = Number($("threshold").value);
+  const count = run.detections.filter(d => d.score >= threshold).length;
+  $("count").textContent = count;
+  $("summary").textContent = `found with ${promptName(run)}`;
+  $("value").textContent = threshold.toFixed(2);
+
+  boxes.definitionExpression = `score >= ${threshold}`;
+  outlines.definitionExpression = boxes.definitionExpression;
+  outlines.visible = $("masks").checked;
+  boxes.visible = $("boxes").checked || $("scores").checked;
+  boxes.labelsVisible = $("scores").checked;
+  boxes.renderer = {type: "simple", symbol: {type: "simple-fill", color: [0, 0, 0, 0.01],
+    outline: {color: HOT, width: $("boxes").checked ? 1.5 : 0}}};
+  for (const {score, element} of masks) element.opacity = $("masks").checked && score >= threshold ? 0.5 : 0;
+
+  // Same 0.2 to 0.9 scale as the slider; its thumb is inset by about 8px at each end.
+  $("strip").replaceChildren(...run.detections.map(d => {
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    const x = 2.5 + (d.score - 0.2) / 0.7 * 95;
+    for (const [k, v] of Object.entries({x1: x, x2: x, y1: 4, y2: 40, "stroke-width": 1.5,
+      stroke: d.score >= threshold ? "var(--hot)" : "var(--line)", "vector-effect": "non-scaling-stroke"})) line.setAttribute(k, v);
+    return line;
+  }));
+}
+
+for (const id of ["threshold", "boxes", "masks", "scores"]) $(id).oninput = draw;
+$("map").constraints = {snapToZoom: false};  // lets each image fill the view
+select(RUNS[0]);
+$("status").hidden = true;
+</script>
+</body>
+</html>

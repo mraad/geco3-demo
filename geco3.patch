@@ -1,0 +1,36 @@
+diff --git a/geco/model.py b/geco/model.py
+index 7427670..f84f401 100644
+--- a/geco/model.py
++++ b/geco/model.py
+@@ -160,7 +160,8 @@ class GECO3(FeaturePyramid, nn.Module):
+ 
+ 
+ def load_model(checkpoint, device="cpu"):
+-    state = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
++    # Copying memory-mapped weights to the GPU stalls for minutes on unified-memory machines (GB10).
++    state = torch.load(checkpoint, map_location="cpu", mmap=str(device) == "cpu", weights_only=True)
+     adapter = state.get("geco3_box_refinement.0.conv1.weight")
+     # Meta construction avoids allocating a second copy of the large backbone.
+     with torch.device("meta"):
+diff --git a/inference.py b/inference.py
+index 4a9ff26..96bcf3f 100644
+--- a/inference.py
++++ b/inference.py
+@@ -43,7 +43,7 @@ def source_masks(logits, ids, width, height):
+ 
+ 
+ @torch.inference_mode()
+-def predict(model, image, text="", exemplars=()):
++def predict(model, image, text="", exemplars=(), max_masks=MAX_MASKS):
+     image = image.convert("RGB")
+     width, height = image.size
+     device = next(model.parameters()).device
+@@ -80,7 +80,7 @@ def predict(model, image, text="", exemplars=()):
+         mask_logits = torch.cat(
+             [
+                 model.mask_logits(output, pixels, chunk).float().cpu()
+-                for chunk in ids[:MAX_MASKS].to(device).split(8)
++                for chunk in ids[:max_masks].to(device).split(8)
+             ]
+         )
+     return {

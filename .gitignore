@@ -1,0 +1,7 @@
+*.pt
+*.pth
+*.safetensors
+*.tif
+__pycache__/
+.venv/
+.DS_Store
