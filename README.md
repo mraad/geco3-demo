@@ -4,6 +4,8 @@
 
 **[Open the interactive map](https://mraad.github.io/geco3-demo/)**: pan, zoom, change the score threshold, and turn boxes and masks on or off. It shows saved results. To run the model on your own image, use the [author's demo on Hugging Face](https://huggingface.co/spaces/jerpelhan/GECO3).
 
+[Why did GeCo3 count parked cars as airplanes?](https://thunderheadxpler.blogspot.com/2026/12/counting-airplanes-with-geco3-why-tile.html) I changed the tile size over Atlanta and checked where the extra detections landed.
+
 ![Airplanes that GeCo3 outlined at Pinal Airpark](pinal.jpg)
 
 ## Thanks
